@@ -1,6 +1,13 @@
 name: Build & Publish Docker Image
 
 on:
+  workflow_dispatch:
+    inputs:
+      judge_override_reason:
+        description: 'Motivo auditável de override HITL do LLM Judge (apenas workflow_dispatch)'
+        required: false
+        type: string
+        default: ''
   push:
     branches: [main, develop]
     tags: ["v*.*.*"]
@@ -57,8 +64,43 @@ jobs:
           cache-from: type=gha,scope=linux/amd64
           cache-to: type=gha,scope=linux/amd64,mode=max
 
+  judge-gate:
+    if: github.event_name != 'pull_request'
+    name: Harness Judge Pre-Release Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: '${{ vars.GCP_WIF_PROVIDER }}'
+          service_account: '${{ vars.GCP_WIF_SA_EMAIL }}'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Harness Judge Pre-Release Gate
+        uses: paralax-ia/actions-workflows/actions/judge-gate@main
+        with:
+          tag: ${{ github.ref_name }}
+          language: 'go'
+          deploy_target: 'production'
+          infra_project_id: ${{ vars.GCP_INFRA_PROJECT_ID || 'paralax-infra' }}
+          llm_external_base_url: ${{ vars.LLM_EXTERNAL_BASE_URL || 'https://ollama.eduardosan.com/v1' }}
+          llm_judge_model: ${{ vars.LLM_JUDGE_MODEL || '' }}
+          llm_judge_fallback_model: ${{ vars.LLM_JUDGE_FALLBACK_MODEL || '' }}
+          judge_override_reason: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_override_reason || '' }}
+
   build:
     if: github.event_name != 'pull_request'
+    needs: judge-gate
     name: Build ${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
     runs-on: ${{ matrix.runner }}
     strategy:
